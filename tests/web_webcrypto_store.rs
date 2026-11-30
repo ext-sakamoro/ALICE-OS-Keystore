@@ -172,7 +172,7 @@ async fn the_store_and_an_independent_aes_gcm_open_each_others_values() {
 /// context and the message changes the tag.
 #[wasm_bindgen_test]
 async fn the_mac_is_hmac_sha256_over_the_framed_context_and_message() {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mac_key = [0x5au8; 32];
     let store = WebCryptoStore::import_known(
         &db("mac"),
@@ -186,7 +186,7 @@ async fn the_mac_is_hmac_sha256_over_the_framed_context_and_message() {
     .await
     .expect("import");
     let reference = |context: &[u8], message: &[u8]| -> [u8; 32] {
-        let mut h = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&mac_key).expect("key");
+        let mut h = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(&mac_key).expect("key");
         h.update(&(context.len() as u64).to_le_bytes());
         h.update(context);
         h.update(message);

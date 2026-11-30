@@ -17,6 +17,8 @@
 - CI と preflight: G11 の表を ALICE-Law の検査器で確かめる step (`G11 table matches the declared gates`) と、ALICE-Law を pin の revision で取り出して G11 の自己検査を走らせる step (`G11 self-check (ALICE-Law at the pinned revision)`) を足した 写しはすべて表の bytes (pending の行は移行先) なので、適合宣言の G11 を pass にした
 
 ### Security
+- 依存: curve25519-dalek 4.1.3 (RUSTSEC-2026-0620) を lock から外した wasm32 の試験の依存 alice-sign を 0.2 (ed25519-dalek 3) に、同じ試験が直接使う ed25519-dalek を 3、hmac を 0.13、sha2 を 0.11 にし、root / fuzz / tools/foreign-vault-probe の lock で alice-crypto を 0.7.1 (x25519-dalek 3) にした 試験の HMAC の参照は `KeyInit::new_from_slice` で作る (値は同じ)
+- CI (ALICE-Law G11): `.github/shared-files-pin` と `.github/g11-table-pin` を ALICE-Law 101363e に上げ、共有の試験をその版の bytes にした
 
 - `secret-service` を 5.2 から 6.0.0 に、`zbus` を 5 から 6 に (Linux の Secret Service) zbus 5 が引いていた zvariant / zbus_names / zvariant_derive (RUSTSEC-2026-0370 / 0371 / 0372、unmaintained) が依存から消え、期限付きの保留 3 件を外した 店の接続は zbus 6 の非同期の builder を `zbus::block_on` で作る (呼び出しごとの時間の上限はそのまま)
 - `rustix` を 1.1.5 から 1.1.6 に (Cargo.lock / fuzz、RUSTSEC-2026-0486: xattr の関数が長さ 0 の buffer で書いていない byte を初期化済みにする、zbus / secret-service と uniffi の経路で入る) この crate は xattr の関数を呼ばないが、修正版があるので上げた
