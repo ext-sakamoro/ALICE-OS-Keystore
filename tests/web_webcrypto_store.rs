@@ -237,8 +237,8 @@ async fn ed25519_signs_the_rfc8032_vector_and_dalek_verifies() {
     // the native identity stack: alice-sign from the same seed has the same public key, its
     // verifier accepts the store's signature, and the store accepts alice-sign's signature
     let seed: [u8; 32] = hex(RFC8032_SECRET).try_into().expect("32");
-    let native = alice_sign::KeyPair::from_seed(seed);
-    assert_eq!(native.public().0, public);
+    let native = alice_sign::KeyPair::from_seed(&seed);
+    assert_eq!(*native.public().as_bytes(), public);
     assert!(
         native
             .public()

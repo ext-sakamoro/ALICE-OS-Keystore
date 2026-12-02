@@ -17,6 +17,7 @@
 - CI と preflight: G11 の表を ALICE-Law の検査器で確かめる step (`G11 table matches the declared gates`) と、ALICE-Law を pin の revision で取り出して G11 の自己検査を走らせる step (`G11 self-check (ALICE-Law at the pinned revision)`) を足した 写しはすべて表の bytes (pending の行は移行先) なので、適合宣言の G11 を pass にした
 
 ### Security
+- 依存: wasm32 の試験の依存 alice-sign を 0.3 にした (`PublicKey` は `as_bytes()` で読み、`KeyPair::from_seed` は `&seed` を取る) 公開の API に alice-sign の型は出ないので版は同じ
 - 依存: curve25519-dalek 4.1.3 (RUSTSEC-2026-0620) を lock から外した wasm32 の試験の依存 alice-sign を 0.2 (ed25519-dalek 3) に、同じ試験が直接使う ed25519-dalek を 3、hmac を 0.13、sha2 を 0.11 にし、root / fuzz / tools/foreign-vault-probe の lock で alice-crypto を 0.7.1 (x25519-dalek 3) にした 試験の HMAC の参照は `KeyInit::new_from_slice` で作る (値は同じ)
 - CI (ALICE-Law G11): `.github/shared-files-pin` と `.github/g11-table-pin` を ALICE-Law 101363e に上げ、共有の試験をその版の bytes にした
 

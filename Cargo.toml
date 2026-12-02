@@ -47,7 +47,7 @@ ed25519-dalek = { version = "3", default-features = false }
 hmac = "0.13"
 futures = "0.3"
 sha2 = { version = "0.11", default-features = false }
-alice-sign = { git = "https://github.com/ext-sakamoro/ALICE-Sign", branch = "main", version = "0.2" }
+alice-sign = { git = "https://github.com/ext-sakamoro/ALICE-Sign", branch = "main", version = "0.3" }
 
 # reading a secret from a terminal: echo control (prompt module)
 [target.'cfg(unix)'.dependencies]
