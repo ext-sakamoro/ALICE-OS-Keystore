@@ -61,6 +61,9 @@ r"""Tests of scripts/advisory_hold_guard.py on small throwaway trees (no network
     -> 0; ignored in deny.toml -> 1; a vulnerability without a cargo audit ignore -> 1; a reason
     without the `cargo tree` command -> 1; a scope other than graph / lock-only -> 1
   - --require-index: an unreadable index fails from the command line without CI=true
+  - frozen_lock in place of until_release: this directory's own lock under `frozen/` -> 0 (the index is
+    not read for it); outside a `frozen` directory -> 1; another directory's lock -> 1; with until_release
+    too -> 1; expired -> 1; more than 21 days ahead -> 1
   - every hold of the cases above carries `reason` and `until_release` (the fixture index has
     nothing newer unless a case says so)
 """
@@ -330,12 +333,35 @@ def main():
         text = "\n".join(lines)
         if rc != 1 or "which the index does not have" not in text:
             failures.append(f"until_release crate not in the index: rc {rc} (want 1):\n{text}")
+    # frozen_lock in place of until_release: only this directory's own Cargo.lock under a `frozen` directory
+    frozen_cases = [
+        # (name, tree path, holds, want rc, a word the message must contain)
+        ("frozen lock, own lock under frozen/", "r/compat/frozen",
+         hold(until_release='frozen_lock = "compat/frozen/Cargo.lock"\n'), 0, "held until"),
+        ("frozen_lock outside a frozen directory", "r/compat/old",
+         hold(until_release='frozen_lock = "compat/old/Cargo.lock"\n'), 1, "directly under a `frozen` directory"),
+        ("frozen_lock naming another directory's lock", "r/compat/frozen",
+         hold(until_release='frozen_lock = "other/frozen/Cargo.lock"\n'), 1, "not this directory's own Cargo.lock"),
+        ("frozen_lock and until_release both", "r/compat/frozen",
+         hold(until_release='frozen_lock = "compat/frozen/Cargo.lock"\n' + UNTIL), 1, "both frozen_lock and"),
+        ("frozen lock hold expired", "r/compat/frozen",
+         hold(expires="2026-10-22", until_release='frozen_lock = "compat/frozen/Cargo.lock"\n'), 1, "expired on"),
+        ("frozen lock hold too far", "r/compat/frozen",
+         hold(expires="2026-11-14", until_release='frozen_lock = "compat/frozen/Cargo.lock"\n'), 1, "more than 21"),
+    ]
+    for i, (name, where, holds, want, word) in enumerate(frozen_cases):
+        with tempfile.TemporaryDirectory() as tmp3:
+            root = tree(tmp3, where, BASE, holds)
+            rc, lines = guard.check(root, TODAY, fetch=not_in_index, ci=True)
+            text = "\n".join(lines)
+            if rc != want or word not in text:
+                failures.append(f"{name}: rc {rc} (want {want}, message with {word!r}):\n{text}")
     paths = {"a": "1/a", "ab": "2/ab", "abc": "3/a/abc", "openmls": "op/en/openmls",
              "Core-Models": "co/re/core-models"}
     for crate, want in paths.items():
         if guard.index_path(crate) != want:
             failures.append(f"index_path({crate!r}) = {guard.index_path(crate)!r}, want {want!r}")
-    total = len(cases) + len(paths) + 3
+    total = len(cases) + len(paths) + len(frozen_cases) + 3
     for f in failures:
         print(f"FAIL {f}", file=sys.stderr)
     print(f"test_advisory_hold_guard: {total - len(failures)}/{total} cases passed")

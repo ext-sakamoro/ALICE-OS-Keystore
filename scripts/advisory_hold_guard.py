@@ -32,6 +32,13 @@ hold is checked against Cargo.lock:
     not query; under CI=true an unreadable index fails instead. A crate the index does not
     know (404) fails. Pre-releases newer than the bound are printed, not failed (cargo
     does not select them without an explicit requirement)
+  - frozen lock: in place of `until_release`, a hold may name `frozen_lock`, the repository path of
+    the Cargo.lock it is in, when that lock is a test-only lock under a `frozen` directory (its last
+    directory is named `frozen`) that keeps the commits an older release was built with: no upstream
+    release ever removes such a hold, so its end is the review date of the lock's declaration. The path
+    must end in `frozen/Cargo.lock` and be this --dir's own Cargo.lock; anything else fails. The guard
+    cannot read the declaration (it is not in the repository): the push-side version gate requires the
+    hold's `expires` to equal the declared review date, and the expiry rules below apply unchanged
   - lists: each held id must be ignored in deny.toml, and a held vulnerability also in
     .cargo/audit.toml (an ignore without a hold is not this guard's: the ignore lists
     carry their own reasons)
@@ -276,9 +283,25 @@ def check_upstream(holds, fetch, ci):
     return errors, notes
 
 
-def check_rows(holds):
-    """reason and until_release present and well formed: (errors, holds whose until_release
-    can be queried)"""
+RE_FROZEN_LOCK = re.compile(r"^(?:[A-Za-z0-9._-]+/)*frozen/Cargo\.lock$")
+
+
+def frozen_lock_error(root, value):
+    """why `frozen_lock = value` is not this directory's own lock under a `frozen` directory (None: it is)"""
+    if not isinstance(value, str) or not RE_FROZEN_LOCK.match(value):
+        return f"frozen_lock {value!r} is not a Cargo.lock directly under a `frozen` directory"
+    if root is None:
+        return None
+    parts = pathlib.PurePosixPath(value).parts
+    own = (pathlib.Path(root).resolve() / "Cargo.lock").parts
+    if own[-len(parts):] != parts:
+        return f"frozen_lock {value!r} is not this directory's own Cargo.lock ({pathlib.Path(root) / 'Cargo.lock'})"
+    return None
+
+
+def check_rows(holds, root=None):
+    """reason and until_release (or frozen_lock) present and well formed: (errors, holds whose
+    until_release can be queried)"""
     errors, queryable = [], []
     for h in holds:
         label = f"{h.get('id')} {h.get('crate')} {h.get('version')}"
@@ -291,6 +314,14 @@ def check_rows(holds):
         elif scope == "lock-only" and (not isinstance(reason, str) or "cargo tree" not in reason):
             errors.append(f"{label}: scope lock-only, but `reason` does not carry the `cargo tree` command "
                           "that shows the version is not compiled")
+        if "frozen_lock" in h:
+            why = frozen_lock_error(root, h["frozen_lock"])
+            if why:
+                errors.append(f"{label}: {why}")
+            if "until_release" in h:
+                errors.append(f"{label}: both frozen_lock and until_release (a frozen lock's hold ends at its review "
+                              "date, not at a release)")
+            continue
         rels = h.get("until_release")
         if not isinstance(rels, list) or not rels:
             errors.append(f"{label}: no `until_release` (the upstream release that removes the hold)")
@@ -344,7 +375,7 @@ def check(root, today, fetch=None, ci=None):
         return 0, [f"0 holds, and deny.toml, .cargo/audit.toml and the cargo audit command lines ignore "
                    f"nothing ({len(packages)} packages in Cargo.lock)"]
 
-    errors, queryable = check_rows(holds)
+    errors, queryable = check_rows(holds, root)
     notes = []
     held = {(h["crate"], h["version"]) for h in holds}
     if (deny_table.get("advisories") or {}).get("unused-ignored-advisory") != "deny":
