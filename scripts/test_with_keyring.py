@@ -28,6 +28,19 @@ OWNER = ("dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/fre
 PING = ("dbus-send --session --print-reply --dest=org.freedesktop.secrets /org/freedesktop/secrets "
         "org.freedesktop.DBus.Peer.Ping")
 KILL = 'kill "$ALICE_KEYRING_PID"; while kill -0 "$ALICE_KEYRING_PID" 2>/dev/null; do sleep 0.1; done'
+# a Secret Service call that names itself in the bus record
+CALL = ("dbus-send --session --print-reply --dest=org.freedesktop.secrets /org/freedesktop/secrets "
+        "org.freedesktop.Secret.Service.ReadAlias string:{}")
+# after the daemon is gone each call adds about 11 lines to the record (the call, its error, the sender leaving):
+# 150 of them push anything said before the daemon left out of the last 400 lines, as a session's closing did on CI
+NOISE = "for i in $(seq 150); do " + CALL.format("noise") + " >/dev/null 2>&1; done"
+
+
+def sections(stderr):
+    """the lines of the window around the daemon leaving the bus ("~") and of the record's tail (">")"""
+    window = [l for l in stderr.splitlines() if l.startswith("  ~ ")]
+    tail = [l for l in stderr.splitlines() if l.startswith("  > ")]
+    return "\n".join(window), "\n".join(tail)
 
 
 def run(command, script=SCRIPT, env=None):
@@ -82,6 +95,29 @@ class WithKeyring(unittest.TestCase):
         # the bus record names the connections: the daemon leaving the bus is a NameOwnerChanged
         self.assertIn("D-Bus messages", r.stderr)
         self.assertIn("NameOwnerChanged", r.stderr)
+        # how it ended: SIGTERM from KILL
+        self.assertIn("(exit status 143, signal 15)", r.stderr)
+        self.assertIn("leaving the bus, lines", r.stderr)
+
+    def test_the_calls_before_the_daemon_left_are_printed_after_later_traffic(self):
+        r = run(f"{CALL.format('marker-before-death')} >/dev/null; {KILL}; {NOISE}; exit 0")
+        self.assertNotEqual(r.returncode, 0)
+        window, tail = sections(r.stderr)
+        self.assertIn("marker-before-death", window, r.stderr[-3000:])
+        # the scene is the one the window is for: the tail alone no longer holds the call
+        self.assertNotIn("marker-before-death", tail)
+        self.assertGreater(tail.count("noise"), 10)
+
+    def test_without_the_window_the_calls_before_the_daemon_left_are_lost(self):
+        m = mutant(('if [ -n "${daemon_name:-}" ] && [ -n "$at" ]; then', 'if false; then'))
+        r = run(f"{CALL.format('marker-before-death')} >/dev/null; {KILL}; {NOISE}; exit 0", script=m)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("marker-before-death", r.stderr)
+
+    def test_without_the_wait_the_exit_status_is_not_known(self):
+        m = mutant(('  wait "$daemon" || status=$?\n', ''))
+        r = run(f"{KILL}; exit 0", script=m)
+        self.assertNotIn("signal 15", r.stderr)
 
     def test_the_keyring_files_stay_out_of_the_callers_home(self):
         # a machine user's login keyring would not open with the throwaway password ("locked"), and the tests'
