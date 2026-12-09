@@ -50,6 +50,13 @@ hold is checked against Cargo.lock:
     command that showed it is not compiled. cargo deny checks the claim: if the version is in the
     graph after all, cargo deny reports the advisory it no longer ignores. `scope` is "graph"
     (the default) or "lock-only"; any other value fails
+  - another lockfile: a hold may name `lock`, the path (under --dir) of another tracked Cargo.lock it is
+    in (an example's or a tool's lockfile; default "Cargo.lock"). It is checked against that lockfile
+    (stale, path and other version read there; a missing lockfile fails), it must NOT be ignored in
+    deny.toml (cargo deny reads the root graph only), and it must be ignored in .cargo/audit.toml, whatever
+    its kind, on a line the lock audit (scripts/lock_audit.py) reads as `# in <lock> until <expires>:
+    <reason>`: an unscoped line, a line naming another lockfile or another day fails. A root hold whose
+    .cargo/audit.toml line names a lockfile must name Cargo.lock, with the hold's day
   - unused ignores: deny.toml's [advisories] must set `unused-ignored-advisory = "deny"`,
     so cargo deny fails on an ignore that no longer matches anything in the graph
   - command-line ignores: every `--ignore <id>` (or `--ignore=<id>`, the id bare or in quotes) of a
@@ -189,6 +196,20 @@ def ignored_ids(table):
     out = set()
     for entry in (table.get("advisories") or {}).get("ignore") or []:
         out.add(entry["id"] if isinstance(entry, dict) else entry)
+    return out
+
+
+# the lock audit's comment on a .cargo/audit.toml ignore line: `# [in LOCK] until DAY: reason` or `# in LOCK permanent: ...`
+AUDIT_LINE = re.compile(r'"(RUSTSEC-\d{4}-\d{4,})"\s*[,\]]?\s*#\s*(?:in\s+(\S+)\s+)?(?:until\s+(\d{4}-\d{2}-\d{2})|permanent)\s*:')
+
+
+def audit_lines(text):
+    """{id: [(the lockfile its line names or None, its day or None), ...]} of .cargo/audit.toml's commented lines
+    (the lock audit lets one id carry a line per lockfile)"""
+    out = {}
+    for m in map(AUDIT_LINE.search, text.splitlines()):
+        if m:
+            out.setdefault(m[1], []).append((m[2], m[3]))
     return out
 
 
@@ -362,7 +383,9 @@ def check(root, today, fetch=None, ci=None):
     audit = root / ".cargo" / "audit.toml"
     deny_table = tomllib.loads(deny.read_text(encoding="utf-8")) if deny.is_file() else {}
     deny_ids = ignored_ids(deny_table)
-    audit_ids = ignored_ids(tomllib.loads(audit.read_text(encoding="utf-8"))) if audit.is_file() else set()
+    audit_text = audit.read_text(encoding="utf-8") if audit.is_file() else ""
+    audit_ids = ignored_ids(tomllib.loads(audit_text)) if audit.is_file() else set()
+    audit_rules = audit_lines(audit_text)
     if not holds:
         # nothing is held: the ignore lists and the command lines must ignore nothing either
         errors = [f"deny.toml ignores {i} without a hold" for i in sorted(deny_ids)]
@@ -377,7 +400,19 @@ def check(root, today, fetch=None, ci=None):
 
     errors, queryable = check_rows(holds, root)
     notes = []
-    held = {(h["crate"], h["version"]) for h in holds}
+    locks = {"Cargo.lock": packages}
+
+    def lock_of(h):
+        return h.get("lock", "Cargo.lock")
+
+    for name in sorted({lock_of(h) for h in holds} - {"Cargo.lock"}):
+        p = root / name
+        if (not isinstance(name, str) or pathlib.PurePosixPath(name).name != "Cargo.lock" or name.startswith("/")
+                or ".." in pathlib.PurePosixPath(name).parts or not p.is_file()):
+            errors.append(f"lock {name!r}: {name} not found under --dir (a hold's lock is a Cargo.lock path there)")
+            continue
+        locks[name] = tomllib.loads(p.read_text(encoding="utf-8")).get("package", [])
+    held = {(lock_of(h), h["crate"], h["version"]) for h in holds}
     if (deny_table.get("advisories") or {}).get("unused-ignored-advisory") != "deny":
         errors.append('deny.toml [advisories] does not set unused-ignored-advisory = "deny"')
     cli = cli_ignores(root)
@@ -389,10 +424,11 @@ def check(root, today, fetch=None, ci=None):
         h = by_id.get(aid)
         if h is None:
             errors.append(f"{where}: cargo audit --ignore {aid} is not held in advisory_holds.toml")
-        elif not any(p["name"] == h["crate"] and p["version"] == h["version"] for p in packages):
-            errors.append(f"{where}: --ignore {aid}: {h['crate']} {h['version']} is not in Cargo.lock")
+        elif not any(p["name"] == h["crate"] and p["version"] == h["version"] for p in locks.get(lock_of(h), [])):
+            errors.append(f"{where}: --ignore {aid}: {h['crate']} {h['version']} is not in {lock_of(h)}")
     # a lock-only unmaintained hold needs no ignore anywhere (cargo deny does not see it, cargo audit warns)
-    needs_ignore = any(h.get("scope", "graph") != "lock-only" or h["kind"] == "vulnerability" for h in holds)
+    needs_ignore = any(h.get("scope", "graph") != "lock-only" or h["kind"] == "vulnerability" or lock_of(h) != "Cargo.lock"
+                       for h in holds)
     cli_ids = {aid for _, aid, _ in cli if aid}
     if needs_ignore and not (deny_ids or audit_ids or cli):
         errors.append(f"{len(holds)} holds, but 0 ignores read from deny.toml, .cargo/audit.toml and the command lines")
@@ -403,7 +439,17 @@ def check(root, today, fetch=None, ci=None):
             errors.append(f"{label}: expired on {h['expires']} ({h['until']})")
         elif (expires - today).days > MAX_HOLD_DAYS:
             errors.append(f"{label}: expires {h['expires']}, more than {MAX_HOLD_DAYS} days after {today}")
-        if h.get("scope", "graph") == "lock-only":
+        where = lock_of(h)
+        rules = audit_rules.get(h["id"], [])
+        if where != "Cargo.lock":
+            # another lockfile: cargo deny reads the root graph only, the lock audit reads this lockfile
+            if h["id"] in deny_ids:
+                errors.append(f"{label}: held in {where}, but ignored in deny.toml (cargo deny reads the root "
+                              "graph only; the ignore fails unused-ignored-advisory = \"deny\")")
+            if h["id"] not in audit_ids:
+                errors.append(f"{label}: held in {where}, not ignored in .cargo/audit.toml (the lock audit reads "
+                              "every tracked lockfile)")
+        elif h.get("scope", "graph") == "lock-only":
             if h["id"] in deny_ids:
                 errors.append(f"{label}: scope lock-only, but ignored in deny.toml (cargo deny does not see a "
                               "version that is not compiled; the ignore fails unused-ignored-advisory = \"deny\")")
@@ -415,21 +461,35 @@ def check(root, today, fetch=None, ci=None):
                 errors.append(f"{label}: not ignored in deny.toml")
             if h["kind"] == "vulnerability" and h["id"] not in audit_ids:
                 errors.append(f"{label}: not ignored in .cargo/audit.toml")
-        if not any(p["name"] == h["crate"] and p["version"] == h["version"] for p in packages):
-            errors.append(f"{label}: no longer in Cargo.lock, the hold is stale: remove it and its ignore")
+        if h["id"] in audit_ids and (where != "Cargo.lock" or any(r[0] for r in rules)):
+            # the lock audit's line for this lockfile names its day (a hold in another lockfile needs that line);
+            # lines naming other lockfiles are their own acceptances, an unscoped one would accept it here too
+            mine = [r for r in rules if r[0] == where]
+            if not mine or any(r[0] is None for r in rules):
+                errors.append(f"{label}: the .cargo/audit.toml lines of {h['id']} are not one `# in {where} until "
+                              f"{h['expires']}: <reason>` and lines naming other lockfiles (an unscoped line or "
+                              "none for this lockfile would accept it elsewhere or not here)")
+            elif [r[1] for r in mine] != [h["expires"]]:
+                errors.append(f"{label}: the .cargo/audit.toml line of {h['id']} in {where} says until "
+                              f"{', '.join(str(r[1]) for r in mine)}, but the hold expires {h['expires']}")
+        pkgs = locks.get(where)
+        if pkgs is None:
             continue
-        got, want = dependents_of(packages, h["crate"], h["version"]), set(h["dependents"])
+        if not any(p["name"] == h["crate"] and p["version"] == h["version"] for p in pkgs):
+            errors.append(f"{label}: no longer in {where}, the hold is stale: remove it and its ignore")
+            continue
+        got, want = dependents_of(pkgs, h["crate"], h["version"]), set(h["dependents"])
         if got != want:
             errors.append(f"{label}: dependents changed: new {sorted(got - want)}, gone {sorted(want - got)}")
         notes.append(f"{label}: held until {h['expires']} ({len(got)} dependents)")
-    for crate in sorted({h["crate"] for h in holds}):
+    for where, crate in sorted({(lock_of(h), h["crate"]) for h in holds}):
         # the advisory's own patched ranges, the same for every hold of the crate
         ranges = {r for h in holds if h["crate"] == crate for r in h["fixed"]}
-        for p in packages:
-            if p["name"] != crate or (crate, p["version"]) in held:
+        for p in locks.get(where, []):
+            if p["name"] != crate or (where, crate, p["version"]) in held:
                 continue
             if not any(in_range(p["version"], r) for r in ranges):
-                errors.append(f"{crate} {p['version']}: in Cargo.lock, not held and not fixed: the ignore would hide it")
+                errors.append(f"{crate} {p['version']}: in {where}, not held and not fixed: the ignore would hide it")
     # rows whose until_release is malformed are already reported; the rest are queried
     if queryable:
         up_errors, up_notes = check_upstream(queryable, fetch, ci)
@@ -438,7 +498,8 @@ def check(root, today, fetch=None, ci=None):
     if errors:
         return 1, errors
     return 0, notes + [
-        f"{len(holds)} holds compared against {len(packages)} packages, {len(cli)} cargo audit --ignore"
+        f"{len(holds)} holds compared against {sum(len(v) for v in locks.values())} packages in {len(locks)} "
+        f"lockfile(s), {len(cli)} cargo audit --ignore"
     ]
 
 

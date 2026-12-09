@@ -55,6 +55,11 @@ r"""Tests of scripts/advisory_hold_guard.py on small throwaway trees (no network
     - index unreachable, CI unset, not expired         -> 0 (falls back to the date, says so)
     - index unreachable, CI unset, expired             -> 1 (no extension)
     - index unreachable under CI=true                  -> 1
+  - `lock = "ex/Cargo.lock"` (a hold in another lockfile): valid with a scoped dated .cargo/audit.toml line
+    and no deny.toml ignore -> 0 (also unmaintained); the version missing from that lockfile, the lockfile
+    missing, a new dependent or another unfixed version read there, a deny.toml ignore, no audit.toml
+    ignore, an unscoped line, a line scoped to Cargo.lock, a line with another day, a second unscoped line -> 1; a second line naming
+    another lockfile -> 0 (its own acceptance); a root hold whose line is scoped to another lockfile -> 1
   - the sparse-index path of 1-, 2-, 3- and 4+-letter names
   - scope = "lock-only" (in Cargo.lock, not compiled): accepted with a cargo audit ignore and no deny.toml
     ignore -> 0, also through a `cargo audit --ignore` -> 0, an unmaintained one with no ignore at all
@@ -123,7 +128,7 @@ def write_index(d, index):
 
 
 def tree(tmp, name, packages, holds=None, deny_ids=("RUSTSEC-0000-0001",), audit_ids=("RUSTSEC-0000-0001",),
-         unused='"deny"', workflow=None, preflight=None):
+         unused='"deny"', workflow=None, preflight=None, sub=None, audit_text=None):
     d = pathlib.Path(tmp) / name
     (d / "scripts").mkdir(parents=True)
     (d / ".cargo").mkdir()
@@ -140,7 +145,11 @@ def tree(tmp, name, packages, holds=None, deny_ids=("RUSTSEC-0000-0001",), audit
     setting = "" if unused is None else f"unused-ignored-advisory = {unused}\n"
     (d / "deny.toml").write_text(f"[advisories]\n{setting}ignore = [{deny}]\n", encoding="utf-8")
     audit = ", ".join(f'"{i}"' for i in audit_ids)
-    (d / ".cargo" / "audit.toml").write_text(f"[advisories]\nignore = [{audit}]\n", encoding="utf-8")
+    (d / ".cargo" / "audit.toml").write_text(audit_text if audit_text is not None
+                                             else f"[advisories]\nignore = [{audit}]\n", encoding="utf-8")
+    if sub is not None:  # a second lockfile, ex/Cargo.lock
+        (d / "ex").mkdir()
+        (d / "ex" / "Cargo.lock").write_text("version = 4\n\n" + "\n".join(sub), encoding="utf-8")
     return d
 
 
@@ -159,6 +168,16 @@ TWO = 'until_release = [{crate = "up", newer_than = "0.6.0"}, {crate = "core", n
 
 
 BASE = [pkg("app", "1.0.0", ["mid"]), pkg("mid", "1.0.0", ["leaf 0.1.0"]), pkg("leaf", "0.1.0")]
+# a hold of a version in another tracked lockfile (ex/Cargo.lock): checked against that lockfile, never
+# ignored in deny.toml (cargo deny reads the root graph), and ignored in .cargo/audit.toml with the lock
+# audit's line scoped to that lockfile and dated with the hold's expiry
+EX = 'lock = "ex/Cargo.lock"\n'
+ROOT_ONLY = [pkg("app", "1.0.0")]
+
+
+def scoped(scope="in ex/Cargo.lock ", until="2026-11-13", extra=""):
+    return (f'[advisories]\nignore = [\n  "RUSTSEC-0000-0001",  # {scope}until {until}: the example only\n'
+            + (f'  "RUSTSEC-0000-0001",  # {extra}\n' if extra else "") + "]\n")
 
 
 def main():
@@ -290,6 +309,37 @@ def main():
              0, "1 cargo audit --ignore"),
             ("continued cargo audit, unheld id on the next line", BASE, hold(),
              {"preflight": "cargo audit \\\n  --ignore=\"RUSTSEC-0000-0009\"\n"}, 1, "RUSTSEC-0000-0009"),
+            ("hold in another lockfile", ROOT_ONLY, hold(until_release=UNTIL + EX),
+             {"sub": BASE, "deny_ids": (), "audit_text": scoped()}, 0, "4 packages in 2 lockfile(s)"),
+            ("hold in another lockfile, unmaintained", ROOT_ONLY, hold(kind="unmaintained", until_release=UNTIL + EX),
+             {"sub": BASE, "deny_ids": (), "audit_text": scoped()}, 0, "held until"),
+            ("hold names a lockfile without the version", BASE, hold(until_release=UNTIL + EX),
+             {"sub": ROOT_ONLY, "deny_ids": (), "audit_text": scoped()}, 1, "no longer in ex/Cargo.lock"),
+            ("hold names a lockfile that is not there", BASE, hold(until_release=UNTIL + EX),
+             {"deny_ids": (), "audit_text": scoped()}, 1, "ex/Cargo.lock not found under --dir"),
+            ("hold in another lockfile, dependents read there", ROOT_ONLY, hold(until_release=UNTIL + EX),
+             {"sub": BASE + [pkg("other", "2.0.0", ["leaf 0.1.0"])], "deny_ids": (), "audit_text": scoped()}, 1,
+             "new ['other 2.0.0']"),
+            ("hold in another lockfile, another version there", ROOT_ONLY, hold(until_release=UNTIL + EX),
+             {"sub": BASE + [pkg("x", "1.0.0", ["leaf 0.1.5"]), pkg("leaf", "0.1.5")], "deny_ids": (),
+              "audit_text": scoped()}, 1, "leaf 0.1.5: in ex/Cargo.lock, not held and not fixed"),
+            ("hold in another lockfile, ignored in deny.toml", ROOT_ONLY, hold(until_release=UNTIL + EX),
+             {"sub": BASE, "audit_text": scoped()}, 1, "ignored in deny.toml"),
+            ("hold in another lockfile, no audit.toml ignore", ROOT_ONLY, hold(kind="unmaintained", until_release=UNTIL + EX),
+             {"sub": BASE, "deny_ids": (), "audit_ids": ()}, 1, "not ignored in .cargo/audit.toml"),
+            ("hold in another lockfile, audit line not scoped", ROOT_ONLY, hold(until_release=UNTIL + EX),
+             {"sub": BASE, "deny_ids": (), "audit_text": scoped(scope="")}, 1, "are not one `# in ex/Cargo.lock"),
+            ("hold in another lockfile, audit line scoped to the root lock", ROOT_ONLY, hold(until_release=UNTIL + EX),
+             {"sub": BASE, "deny_ids": (), "audit_text": scoped(scope="in Cargo.lock ")}, 1, "are not one `# in ex/Cargo.lock"),
+            ("hold in another lockfile, a second line for another lockfile", ROOT_ONLY, hold(until_release=UNTIL + EX),
+             {"sub": BASE, "deny_ids": (), "audit_text": scoped(extra="in canary/Cargo.lock permanent: the canary")}, 0, "held until"),
+            ("hold in another lockfile, a second unscoped line", ROOT_ONLY, hold(until_release=UNTIL + EX),
+             {"sub": BASE, "deny_ids": (), "audit_text": scoped(extra="until 2026-11-13: everywhere")}, 1, "are not one `# in ex/Cargo.lock"),
+            ("hold in another lockfile, audit line dated otherwise", ROOT_ONLY, hold(until_release=UNTIL + EX),
+             {"sub": BASE, "deny_ids": (), "audit_text": scoped(until="2026-11-12")}, 1,
+             "says until 2026-11-12, but the hold expires 2026-11-13"),
+            ("root hold, audit line scoped to another lockfile", BASE, hold(),
+             {"sub": BASE, "audit_text": scoped()}, 1, "are not one `# in Cargo.lock"),
         ]
         cases += [(n, p, h, None, None, w, word, None, kw) for n, p, h, kw, w, word in more]
         for i, case in enumerate(cases):

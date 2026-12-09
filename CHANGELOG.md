@@ -18,6 +18,7 @@
 - CI と preflight: G11 の表を ALICE-Law の検査器で確かめる step (`G11 table matches the declared gates`) と、ALICE-Law を pin の revision で取り出して G11 の自己検査を走らせる step (`G11 self-check (ALICE-Law at the pinned revision)`) を足した 写しはすべて表の bytes (pending の行は移行先) なので、適合宣言の G11 を pass にした
 
 ### Security
+- 共有の `scripts/advisory_hold_guard.py` と試験を ALICE-Law 616619e の版にした 保留に `lock` (root 以外の追跡している Cargo.lock) を書くとその lock で版・依存元・他の版を照合し、`.cargo/audit.toml` に同じ lock と同じ日付を名指しする行を求める この repo の保留は変わらない (0 件) `.github/shared-files-pin` も 616619e へ
 - serde / serde_core / serde_derive を 1.0.229 から 1.0.230 へ (1.0.229 が取り下げられた、Cargo.lock 4 個、他の依存は動かしていない)
 - serde_json を 1.0.154 から 1.0.157 へ (RUSTSEC-2026-0649 / RUSTSEC-2026-0650、Cargo.lock 4 個、他の依存は動かしていない)
 - 依存: wasm32 の試験の依存 alice-sign を 0.3 にした (`PublicKey` は `as_bytes()` で読み、`KeyPair::from_seed` は `&seed` を取る) 公開の API に alice-sign の型は出ないので版は同じ
